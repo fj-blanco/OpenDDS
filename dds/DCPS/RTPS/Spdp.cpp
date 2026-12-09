@@ -25,6 +25,7 @@
 #include <dds/OpenDDSConfigWrapper.h>
 
 #if OPENDDS_CONFIG_SECURITY
+#  include <dds/DCPS/SecurityAlgorithms.h>
 #  include <dds/DCPS/security/framework/SecurityRegistry.h>
 #endif
 
@@ -289,6 +290,7 @@ Spdp::Spdp(DDS::DomainId_t domain,
 
 #if OPENDDS_CONFIG_SECURITY
   init_participant_sec_attributes(participant_sec_attr_);
+  DCPS::default_participant_security_algorithm_info(participant_algorithm_info_);
 #endif
 
 }
@@ -402,6 +404,7 @@ Spdp::Spdp(DDS::DomainId_t domain,
   }
 
   init_participant_sec_attributes(participant_sec_attr_);
+  DCPS::default_participant_security_algorithm_info(participant_algorithm_info_);
 
   if (!access->get_participant_sec_attributes(permissions_handle_, participant_sec_attr_, se)) {
     ACE_ERROR((LM_ERROR, ACE_TEXT("(%P|%t) ERROR: ")
@@ -1289,7 +1292,10 @@ DDS::OctetSeq Spdp::local_participant_data_as_octets() const
       permissions_token_,
       qos_.property,
       {0, 0},
-      0
+      0,
+      participant_algorithm_info_.digital_signature,
+      participant_algorithm_info_.key_establishment,
+      participant_algorithm_info_.symmetric_cipher
     },
     identity_status_token_
   };
@@ -2331,7 +2337,10 @@ ParticipantData_t Spdp::build_local_pdata(
           security_attributes_to_bitmask(participant_sec_attr_),
           participant_sec_attr_.plugin_participant_attributes
         },
-        available_extended_builtin_endpoints_
+        available_extended_builtin_endpoints_,
+        participant_algorithm_info_.digital_signature,
+        participant_algorithm_info_.key_establishment,
+        participant_algorithm_info_.symmetric_cipher
       },
       identity_status_token_
     },

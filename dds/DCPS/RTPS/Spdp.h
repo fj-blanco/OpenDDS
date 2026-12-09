@@ -686,6 +686,7 @@ private:
   DDS::Security::PermissionsCredentialToken permissions_credential_token_;
 
   DDS::Security::ParticipantSecurityAttributes participant_sec_attr_;
+  DDS::Security::ParticipantSecurityAlgorithmInfo participant_algorithm_info_;
 
   DCPS::RcHandle<ICE::Agent> ice_agent_;
 

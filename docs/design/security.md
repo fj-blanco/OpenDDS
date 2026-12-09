@@ -5,6 +5,31 @@ Security. OpenDDS Security provides security controls and capabilities for
 RTPS, which includes authentication of participants and encryption of messages.
 It is an implementation of DDS Security Version 1.1 (OMG formal/2018-04-01).
 
+## DDS Security 1.2 Participant Algorithm Information
+
+OpenDDS implements a subset of DDS Security 1.2 (OMG formal/2025-03-06) that
+lets participants announce the cryptographic algorithms they support and
+require.  It does not claim DDS Security 1.2 conformance.
+
+### Discovery
+
+`DdsSecurityParams.idl` has the `CryptoAlgorithmBit`, `CryptoAlgorithmSet`
+and participant algorithm information types (7.3.8 to 7.3.14) and the bits
+defined in clause 8.  `DDS::Security::ParticipantBuiltinTopicData` carries
+them as `digital_signature` (PID `0x1010`), `key_establishment` (PID
+`0x1011`) and `symmetric_cipher` (PID `0x1012`), see 7.5.1.4.
+
+A parameter is written only when its value differs from the default in
+7.3.11.2, 7.3.12.2 or 7.3.13.2, and a missing parameter is read as that
+default.  The defaults describe a DDS Security 1.1 participant using the
+built-in plugins, so in that configuration no new parameter is sent.  The
+parameters do not have the must-understand bit, so DDS Security 1.1
+implementations ignore them.
+
+The local values are kept by `Spdp` and are also part of `c.pdata` in the
+authentication handshake.  `dds/DCPS/SecurityAlgorithms.h` has the defaults
+and the helpers used by discovery.
+
 ## Debug Logging
 
 OpenDDS Security has debug messages like the rest of OpenDDS, many are under
