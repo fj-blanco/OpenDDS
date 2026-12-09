@@ -43,6 +43,79 @@ inline void default_participant_security_algorithm_info(
   value.symmetric_cipher.user_endpoints_default_required_mask = CBIT_AES256_GCM;
 }
 
+/// CheckCryptoAlgorithmCompatibility from DDS Security 1.2, 7.3.10.1: true if
+/// the algorithms in required_mask are in supported_mask or, when
+/// required_mask has CRYPTO_ALGORITHM_COMPATIBILITY_MODE, if at least one of
+/// them is.
+inline bool check_crypto_algorithm_compatibility(
+  DDS::Security::CryptoAlgorithmSet supported_mask,
+  DDS::Security::CryptoAlgorithmSet required_mask)
+{
+  using namespace DDS::Security;
+  return (required_mask & supported_mask) == required_mask ||
+    ((required_mask & supported_mask) != 0 &&
+     (required_mask & CRYPTO_ALGORITHM_COMPATIBILITY_MODE) != 0);
+}
+
+/// Bits 16 to 30 of a CryptoAlgorithmSet are vendor-specific and are only
+/// meaningful for the vendor that sent them (7.3.8).
+const DDS::Security::CryptoAlgorithmSet CRYPTO_ALGORITHM_VENDOR_SPECIFIC_MASK = 0x7fff0000;
+
+/// Return the supported_mask to use when the other participant is from a
+/// different vendor: without the vendor-specific bits, so that a required
+/// vendor-specific algorithm is only accepted in compatibility mode and
+/// through another algorithm.
+inline DDS::Security::CryptoAlgorithmSet supported_for_peer(
+  DDS::Security::CryptoAlgorithmSet supported_mask, bool same_vendor)
+{
+  return same_vendor ? supported_mask : supported_mask & ~CRYPTO_ALGORITHM_VENDOR_SPECIFIC_MASK;
+}
+
+/// CryptoAlgorithmRequirements compatibility (7.3.10.1), in both directions.
+inline bool compatible(const DDS::Security::CryptoAlgorithmRequirements& lhs,
+                       const DDS::Security::CryptoAlgorithmRequirements& rhs,
+                       bool same_vendor)
+{
+  return check_crypto_algorithm_compatibility(
+           supported_for_peer(rhs.supported_mask, same_vendor), lhs.required_mask) &&
+    check_crypto_algorithm_compatibility(
+           supported_for_peer(lhs.supported_mask, same_vendor), rhs.required_mask);
+}
+
+/// ParticipantSecuritySymmetricCipherAlgorithmInfo compatibility (7.3.13.1).
+/// user_endpoints_default_required_mask is not part of it.
+inline bool compatible(
+  const DDS::Security::ParticipantSecuritySymmetricCipherAlgorithmInfo& lhs,
+  const DDS::Security::ParticipantSecuritySymmetricCipherAlgorithmInfo& rhs,
+  bool same_vendor)
+{
+  const DDS::Security::CryptoAlgorithmSet lhs_supported =
+    supported_for_peer(lhs.supported_mask, same_vendor);
+  const DDS::Security::CryptoAlgorithmSet rhs_supported =
+    supported_for_peer(rhs.supported_mask, same_vendor);
+  return check_crypto_algorithm_compatibility(rhs_supported, lhs.builtin_endpoints_required_mask) &&
+    check_crypto_algorithm_compatibility(rhs_supported, lhs.builtin_kx_endpoints_required_mask) &&
+    check_crypto_algorithm_compatibility(lhs_supported, rhs.builtin_endpoints_required_mask) &&
+    check_crypto_algorithm_compatibility(lhs_supported, rhs.builtin_kx_endpoints_required_mask);
+}
+
+/// The algorithm part of the participant security plugin compatibility check
+/// in 9.8.2: digital_signature (7.3.11.1), key_establishment (7.3.12.1) and
+/// symmetric_cipher (7.3.13.1).
+inline bool participant_algorithms_compatible(
+  const DDS::Security::ParticipantSecurityAlgorithmInfo& local,
+  const DDS::Security::ParticipantSecurityAlgorithmInfo& remote,
+  bool same_vendor)
+{
+  return compatible(local.digital_signature.trust_chain,
+                    remote.digital_signature.trust_chain, same_vendor) &&
+    compatible(local.digital_signature.message_auth,
+               remote.digital_signature.message_auth, same_vendor) &&
+    compatible(local.key_establishment.shared_secret,
+               remote.key_establishment.shared_secret, same_vendor) &&
+    compatible(local.symmetric_cipher, remote.symmetric_cipher, same_vendor);
+}
+
 inline bool equal(const DDS::Security::CryptoAlgorithmRequirements& lhs,
                   const DDS::Security::CryptoAlgorithmRequirements& rhs)
 {

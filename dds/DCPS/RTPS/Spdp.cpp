@@ -870,6 +870,12 @@ Spdp::handle_participant_data(DCPS::MessageId id,
     p.first->second.property_qos_ = pdata.ddsParticipantDataSecure.base.property;
     p.first->second.security_info_ = pdata.ddsParticipantDataSecure.base.security_info;
     p.first->second.extended_builtin_endpoints_ = pdata.ddsParticipantDataSecure.base.extended_builtin_endpoints;
+    p.first->second.algorithm_info_.digital_signature =
+      pdata.ddsParticipantDataSecure.base.digital_signature;
+    p.first->second.algorithm_info_.key_establishment =
+      pdata.ddsParticipantDataSecure.base.key_establishment;
+    p.first->second.algorithm_info_.symmetric_cipher =
+      pdata.ddsParticipantDataSecure.base.symmetric_cipher;
 
     DDS::Security::SecurityException sec_except = {"", 0, 0};
     const DDS::Security::ValidationResult_t validation_result = pre_check_auth(p.first, sec_except);
@@ -1414,6 +1420,23 @@ DDS::Security::ValidationResult_t Spdp::pre_check_auth(const DiscoveredParticipa
   }
   DDS::Security::Authentication_var auth = security_config_->get_authentication();
 
+  // DDS Security 1.2, 9.8.2: participants that announce incompatible
+  // algorithms are not authenticated.  9.8.3 then decides whether they are
+  // matched as unauthenticated participants or rejected.
+  const bool same_vendor = dp.pdata_.participantProxy.vendorId == VENDORID_OPENDDS;
+  if (!DCPS::participant_algorithms_compatible(
+        participant_algorithm_info_, dp.algorithm_info_, same_vendor)) {
+    if (DCPS::security_debug.auth_debug) {
+      ACE_DEBUG((LM_DEBUG, ACE_TEXT("(%P|%t) {auth_debug} DEBUG: Spdp::pre_check_auth() - ")
+                 ACE_TEXT("incompatible security algorithms announced by %C\n"),
+                 DCPS::LogGuid(guid).c_str()));
+    }
+    se.message = "Incompatible DDS Security participant algorithms";
+    se.code = -1;
+    se.minor_code = 0;
+    return DDS::Security::VALIDATION_FAILED;
+  }
+
   return auth->validate_remote_identity(
     dp.identity_handle_, dp.local_auth_request_token_, dp.remote_auth_request_token_,
     identity_handle_, dp.identity_token_, guid, se);
@@ -1453,10 +1476,7 @@ Spdp::attempt_authentication(const DiscoveredParticipantIter& iter, bool from_di
   static const DDS::Security::SecurityException default_sec_except = {"", 0, 0};
   DDS::Security::SecurityException se = sec_except ? *sec_except : default_sec_except;
   if (!validation) {
-    DDS::Security::Authentication_var auth = security_config_->get_authentication();
-    vr = auth->validate_remote_identity(
-      dp.identity_handle_, dp.local_auth_request_token_, dp.remote_auth_request_token_,
-      identity_handle_, dp.identity_token_, guid, se);
+    vr = pre_check_auth(iter, se);
   }
 
   dp.have_auth_req_msg_ = !(dp.local_auth_request_token_ == DDS::Security::Token());

@@ -30,6 +30,23 @@ The local values are kept by `Spdp` and are also part of `c.pdata` in the
 authentication handshake.  `dds/DCPS/SecurityAlgorithms.h` has the defaults
 and the helpers used by discovery.
 
+### Compatibility Check
+
+Before authenticating a discovered participant, `Spdp::pre_check_auth`
+checks that both participants' `digital_signature`, `key_establishment` and
+`symmetric_cipher` information is compatible (9.8.2, 7.3.10.1 to 7.3.13.1).
+A participant that fails the check is treated like one that fails
+authentication: it is matched as unauthenticated if
+`allow_unauthenticated_participants` is set and rejected otherwise (9.8.3).
+The check also runs when an authentication request arrives from a
+participant that was matched as unauthenticated.
+
+Bits 16 to 30 of a `CryptoAlgorithmSet` are vendor-specific (7.3.8).  When
+the other participant has a different RTPS vendor ID they are removed from
+the supported masks, so a required vendor-specific algorithm is only accepted
+in compatibility mode and through a standard algorithm.  Plugins that need a
+vendor-specific algorithm across vendors need a standard bit for it.
+
 ## Debug Logging
 
 OpenDDS Security has debug messages like the rest of OpenDDS, many are under
