@@ -56,7 +56,7 @@ const char dds_ca_algo[] = "dds.ca.algo";
 *
 */
 class OpenDDS_Security_Export AuthenticationBuiltInImpl
-  : public virtual DDS::Security::Authentication
+  : public virtual AuthenticationExt
 {
 public:
 
@@ -82,6 +82,12 @@ public:
   virtual ::CORBA::Boolean get_identity_status_token(
     ::DDS::Security::IdentityStatusToken & identity_status_token,
     ::DDS::Security::IdentityHandle handle,
+    ::DDS::Security::SecurityException & ex);
+
+  virtual ::CORBA::Boolean set_participant_security_config(
+    ::DDS::Security::ParticipantSecurityAlgorithmInfo & adjusted_algorithm_info,
+    ::DDS::Security::IdentityHandle handle,
+    const ::DDS::Security::ParticipantSecurityConfig & participant_security_config,
     ::DDS::Security::SecurityException & ex);
 
   virtual ::CORBA::Boolean set_permissions_credential_and_token(

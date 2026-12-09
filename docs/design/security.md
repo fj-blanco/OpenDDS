@@ -47,6 +47,44 @@ the supported masks, so a required vendor-specific algorithm is only accepted
 in compatibility mode and through a standard algorithm.  Plugins that need a
 vendor-specific algorithm across vendors need a standard bit for it.
 
+### Authentication Plugin Configuration
+
+DDS Security 1.2 adds `set_participant_security_config` to the
+Authentication interface (9.3.2.11.11).  OpenDDS declares it in
+`OpenDDS::Security::AuthenticationExt`, derived from
+`DDS::Security::Authentication`, so that plugins written for DDS Security
+1.1 keep compiling.  After the existing configuration steps of 9.8.1, `Spdp`
+calls it if the plugin implements `AuthenticationExt` and announces the
+returned `digital_signature` and `key_establishment` (step 12 leaves
+`symmetric_cipher` to the Cryptographic plugin).  Other plugins announce the
+defaults.
+
+AccessControl does not implement `get_participant_security_config`, so the
+`ParticipantSecurityConfig` is built from the DDS Security 1.1
+`ParticipantSecurityAttributes` with no algorithm constraints, as Table 70
+specifies for governance without `<allowed_crypto_algorithms>`.  The
+symmetric cipher information stays at its default because the DDS Security
+1.1 Cryptographic interface cannot report it.
+
+The built-in PKI-DH plugin follows Table 59.  `trust_chain` requires the
+algorithm that signed the Identity Certificate, `message_auth` the algorithm
+the plugin signs with, and `key_establishment` ECDHE-CEUM+P256, which the
+plugin uses when it starts the handshake; as replier it also accepts
+DHE+MODP-2048-256.  Algorithms without a Table 25 bit, such as 4096-bit RSA,
+are not announced and are not an error.  With ECDSA P-256 certificates the
+announced values equal the defaults.
+
+### Not Implemented
+
+- AccessControl `get_*_security_config` and the governance
+  `<allowed_crypto_algorithms>` element.
+- The DDS Security 1.2 Cryptographic interface, so the symmetric cipher
+  information is not reported by the plugin.
+- Restricting the handshake to the announced algorithms and the
+  `key_establishment_algorithm` property (10.3.1.4).
+- The DDS Security 1.2 algorithm names of Tables 25 and 26 in the handshake.
+- Endpoint algorithm information, PSK and AXK protection, and key revision.
+
 ## Debug Logging
 
 OpenDDS Security has debug messages like the rest of OpenDDS, many are under

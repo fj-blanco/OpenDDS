@@ -43,6 +43,40 @@ inline void default_participant_security_algorithm_info(
   value.symmetric_cipher.user_endpoints_default_required_mask = CBIT_AES256_GCM;
 }
 
+/// Fill config from the DDS Security 1.1 participant security attributes, in
+/// place of AccessControl::get_participant_security_config (9.8.1 step 9).
+/// Following Table 70 for a governance document without
+/// <allowed_crypto_algorithms>, nothing narrows the signature and key
+/// establishment algorithms and nothing is required yet; the Authentication
+/// plugin adds what it uses.  The symmetric cipher information is the default
+/// because the DDS Security 1.1 Cryptographic plugin cannot report it.
+inline void participant_security_config_from_attributes(
+  DDS::Security::ParticipantSecurityConfig& config,
+  const DDS::Security::ParticipantSecurityAttributes& attributes)
+{
+  using namespace DDS::Security;
+  config.allow_unauthenticated_participants = attributes.allow_unauthenticated_participants;
+  config.is_access_protected = attributes.is_access_protected;
+  config.is_rtps_axk_protected = attributes.is_rtps_protected;
+  config.is_rtps_psk_protected = false;
+  config.is_discovery_protected = attributes.is_discovery_protected;
+  config.is_liveliness_protected = attributes.is_liveliness_protected;
+  config.is_key_revision_enabled = false;
+  config.plugin_participant_attributes = attributes.plugin_participant_attributes;
+  config.ac_endpoint_properties = attributes.ac_endpoint_properties;
+
+  default_participant_security_algorithm_info(config.algorithm_info);
+  CryptoAlgorithmRequirements* const auth_requirements[] = {
+    &config.algorithm_info.digital_signature.trust_chain,
+    &config.algorithm_info.digital_signature.message_auth,
+    &config.algorithm_info.key_establishment.shared_secret
+  };
+  for (size_t i = 0; i < sizeof auth_requirements / sizeof auth_requirements[0]; ++i) {
+    auth_requirements[i]->supported_mask = CRYPTO_ALGORITHM_SET_ALL;
+    auth_requirements[i]->required_mask = CRYPTO_ALGORITHM_SET_EMPTY;
+  }
+}
+
 /// CheckCryptoAlgorithmCompatibility from DDS Security 1.2, 7.3.10.1: true if
 /// the algorithms in required_mask are in supported_mask or, when
 /// required_mask has CRYPTO_ALGORITHM_COMPATIBILITY_MODE, if at least one of

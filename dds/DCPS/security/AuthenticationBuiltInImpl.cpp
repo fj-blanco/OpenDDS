@@ -22,6 +22,14 @@
 #include "ace/config-macros.h"
 #include "ace/Guard_T.h"
 
+#include <openssl/evp.h>
+#include <openssl/objects.h>
+#include <openssl/x509.h>
+#include "OpenSSL_legacy.h" // Must come after all other OpenSSL includes
+#ifndef OPENSSL_V_3_0
+#  include <openssl/ec.h>
+#endif
+
 #include <sstream>
 #include <vector>
 #include <algorithm>
@@ -41,6 +49,126 @@ static void extract_participant_guid_from_cpdata(const DDS::OctetSeq& cpdata, DC
 static bool validate_topic_data_guid(const DDS::OctetSeq& cpdata,
                                      const std::vector<unsigned char>& subject_name_hash,
                                      DDS::Security::SecurityException& ex);
+
+namespace {
+
+using DDS::Security::CryptoAlgorithmBit;
+using DDS::Security::CryptoAlgorithmSet;
+
+struct PublicKey {
+  explicit PublicKey(X509* cert) : key(cert ? X509_get_pubkey(cert) : 0) {}
+  ~PublicKey() { EVP_PKEY_free(key); }
+  EVP_PKEY* const key;
+private:
+  PublicKey(const PublicKey&);
+  PublicKey& operator=(const PublicKey&);
+};
+
+int ec_curve_nid(EVP_PKEY* key)
+{
+  if (EVP_PKEY_base_id(key) != EVP_PKEY_EC) {
+    return NID_undef;
+  }
+#ifdef OPENSSL_V_3_0
+  char name[80];
+  size_t length = 0;
+  if (EVP_PKEY_get_group_name(key, name, sizeof name, &length) != 1) {
+    return NID_undef;
+  }
+  return OBJ_txt2nid(name);
+#else
+  EC_KEY* const ec = EVP_PKEY_get1_EC_KEY(key);
+  const int nid = ec ? EC_GROUP_get_curve_name(EC_KEY_get0_group(ec)) : NID_undef;
+  EC_KEY_free(ec);
+  return nid;
+#endif
+}
+
+bool is_rsa_2048(EVP_PKEY* key)
+{
+  const int type = EVP_PKEY_base_id(key);
+  return (type == EVP_PKEY_RSA
+#ifdef EVP_PKEY_RSA_PSS
+          || type == EVP_PKEY_RSA_PSS
+#endif
+          ) && EVP_PKEY_bits(key) == 2048;
+}
+
+/// Get the digest and public key algorithms of the signature on cert.
+bool signature_algorithms(X509* cert, int& md_nid, int& pk_nid)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+  return X509_get_signature_info(cert, &md_nid, &pk_nid, 0, 0) == 1;
+#else
+  // Without X509_get_signature_info the digest of RSASSA-PSS is unknown, so
+  // it is not announced.
+#  ifdef OPENSSL_V_1_0
+  const int sig_nid = OBJ_obj2nid(cert->sig_alg->algorithm);
+#  else
+  const int sig_nid = X509_get_signature_nid(cert);
+#  endif
+  return OBJ_find_sigid_algs(sig_nid, &md_nid, &pk_nid) == 1;
+#endif
+}
+
+/// The DDS Security 1.2 Table 25 bit of the signature that issuer put on cert,
+/// or 0 if Table 25 has no bit for it.  The MGF1 hash of RSASSA-PSS is not
+/// checked.
+CryptoAlgorithmBit trust_chain_algorithm(const OpenDDS::Security::SSL::Certificate& cert,
+                                         const OpenDDS::Security::SSL::Certificate& issuer)
+{
+  using namespace DDS::Security;
+  int md_nid = NID_undef;
+  int pk_nid = NID_undef;
+  if (!cert.x509() || !signature_algorithms(cert.x509(), md_nid, pk_nid)) {
+    return 0;
+  }
+  const PublicKey issuer_key(issuer.x509());
+  if (!issuer_key.key) {
+    return 0;
+  }
+  if (pk_nid == NID_rsaEncryption && md_nid == NID_sha256 && is_rsa_2048(issuer_key.key)) {
+    return CBIT_RSASSA_PKCS1_V15_2048_SHA256;
+  }
+  if (pk_nid == NID_rsassaPss && md_nid == NID_sha256 && is_rsa_2048(issuer_key.key)) {
+    return CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256;
+  }
+  const int curve = ec_curve_nid(issuer_key.key);
+  if (pk_nid == NID_X9_62_id_ecPublicKey && md_nid == NID_sha256 &&
+      curve == NID_X9_62_prime256v1) {
+    return CBIT_ECDSA_P256_SHA256;
+  }
+  if (pk_nid == NID_X9_62_id_ecPublicKey && md_nid == NID_sha384 && curve == NID_secp384r1) {
+    return CBIT_ECDSA_P384_SHA384;
+  }
+  return 0;
+}
+
+/// The Table 25 bit of the signatures the plugin makes with the key of cert,
+/// or 0 if Table 25 has no bit for them.  The plugin signs with RSASSA-PSS and
+/// SHA-256 for RSA keys and with ECDSA and SHA-256 for EC keys.
+CryptoAlgorithmBit message_auth_algorithm(const OpenDDS::Security::SSL::Certificate& cert)
+{
+  using namespace DDS::Security;
+  const PublicKey cert_key(cert.x509());
+  if (!cert_key.key) {
+    return 0;
+  }
+  if (is_rsa_2048(cert_key.key)) {
+    return CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256;
+  }
+  if (ec_curve_nid(cert_key.key) == NID_X9_62_prime256v1) {
+    return CBIT_ECDSA_P256_SHA256;
+  }
+  return 0;
+}
+
+bool contains(CryptoAlgorithmSet set, CryptoAlgorithmBit bit)
+{
+  return (set & bit) == bit;
+}
+
+} // namespace
 
 const std::string Auth_Plugin_Name("DDS:Auth:PKI-DH");
 const std::string Auth_Plugin_Major_Version("1");
@@ -229,6 +357,73 @@ AuthenticationBuiltInImpl::~AuthenticationBuiltInImpl()
   }
 
   return local_data->credentials->load_access_permissions(permissions_credential, ex);
+}
+
+::CORBA::Boolean AuthenticationBuiltInImpl::set_participant_security_config(
+  ::DDS::Security::ParticipantSecurityAlgorithmInfo& adjusted_algorithm_info,
+  ::DDS::Security::IdentityHandle handle,
+  const ::DDS::Security::ParticipantSecurityConfig& participant_security_config,
+  ::DDS::Security::SecurityException& ex)
+{
+  // DDS Security 1.2, 9.3.2.11.11 and Table 59.
+  using namespace DDS::Security;
+
+  ACE_Guard<ACE_Thread_Mutex> identity_data_guard(identity_mutex_);
+  LocalParticipantData::shared_ptr local_data = get_local_participant(handle);
+  if (!local_data) {
+    set_security_error(ex, -1, 0, "Identity handle not recognized");
+    return false;
+  }
+
+  const SSL::Certificate& cert = local_data->credentials->get_participant_cert();
+  const CryptoAlgorithmBit trust_chain_algo =
+    trust_chain_algorithm(cert, local_data->credentials->get_ca_cert());
+  const CryptoAlgorithmBit message_auth_algo = message_auth_algorithm(cert);
+  // begin_handshake_request always uses ECDHE-CEUM+P256.  As the replier the
+  // plugin also accepts DHE+MODP-2048-256.
+  const CryptoAlgorithmBit kagree_algo = CBIT_ECDHE_CEUM_P256;
+
+  adjusted_algorithm_info = participant_security_config.algorithm_info;
+  CryptoAlgorithmRequirements& trust_chain = adjusted_algorithm_info.digital_signature.trust_chain;
+  CryptoAlgorithmRequirements& message_auth = adjusted_algorithm_info.digital_signature.message_auth;
+  CryptoAlgorithmRequirements& shared_secret = adjusted_algorithm_info.key_establishment.shared_secret;
+
+  // OpenSSL validates the certificate chain, so the plugin can validate every
+  // Table 25 algorithm.  ECDSA+P384+SHA384 is announced only when the local
+  // Identity Certificate uses it, so that the usual configurations keep the
+  // default value and do not need PID 0x1010.
+  trust_chain.supported_mask &=
+    CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256 | CBIT_RSASSA_PKCS1_V15_2048_SHA256 |
+    CBIT_ECDSA_P256_SHA256 | (trust_chain_algo & CBIT_ECDSA_P384_SHA384);
+  message_auth.supported_mask &= CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256 | CBIT_ECDSA_P256_SHA256;
+  shared_secret.supported_mask &= CBIT_DHE_MODP_2048_256 | CBIT_ECDHE_CEUM_P256;
+
+  if (!trust_chain.supported_mask || !message_auth.supported_mask || !shared_secret.supported_mask) {
+    set_security_error(ex, -1, 0,
+      "Participant security config allows no algorithm supported by DDS:Auth:PKI-DH");
+    return false;
+  }
+
+  // Certificates whose algorithms have no Table 25 bit work as before; their
+  // algorithms are just not announced.
+  trust_chain.required_mask |= trust_chain_algo;
+  message_auth.required_mask |= message_auth_algo;
+  shared_secret.required_mask |= kagree_algo;
+
+  // Table 59 checks the message_auth algorithm against
+  // trust_chain.supported_mask; message_auth.supported_mask is meant.
+  if (!contains(trust_chain.supported_mask, trust_chain_algo) ||
+      !contains(message_auth.supported_mask, message_auth_algo) ||
+      !contains(shared_secret.supported_mask, kagree_algo)) {
+    set_security_error(ex, -1, 0,
+      "Participant security config excludes an algorithm used by DDS:Auth:PKI-DH");
+    return false;
+  }
+
+  // FUTURE: Table 59 also requires the handshake to accept only the supported
+  // algorithms in adjusted_algorithm_info and the initiator to use the
+  // key_establishment_algorithm property (10.3.1.4).
+  return true;
 }
 
 ::DDS::Security::ValidationResult_t AuthenticationBuiltInImpl::validate_remote_identity(

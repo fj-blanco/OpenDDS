@@ -184,6 +184,23 @@ module DDS {
     typedef long HandshakeHandle;
     typedef long PermissionsHandle;
 
+    // DDS Security 1.2, 9.4.2.4.  OpenDDS builds it from the DDS Security 1.1
+    // ParticipantSecurityAttributes because AccessControl does not implement
+    // get_participant_security_config yet.
+    //@extensibility(APPENDABLE)
+    struct ParticipantSecurityConfig {
+      boolean allow_unauthenticated_participants;
+      boolean is_access_protected;
+      boolean is_rtps_axk_protected;
+      boolean is_rtps_psk_protected;
+      boolean is_discovery_protected;
+      boolean is_liveliness_protected;
+      boolean is_key_revision_enabled;
+      PluginParticipantSecurityAttributesMask plugin_participant_attributes;
+      PropertySeq ac_endpoint_properties;
+      ParticipantSecurityAlgorithmInfo algorithm_info;
+    };
+
     // https://issues.omg.org/issues/DDSSEC12-2
     local interface SharedSecretHandle {
       readonly attribute OctetSeq challenge1, challenge2, sharedSecret;
@@ -816,6 +833,27 @@ module DDS {
         in    DatareaderCryptoHandle  receiving_datareader_crypto,
         in    DatawriterCryptoHandle  sending_datawriter_crypto,
         inout SecurityException       ex);
+    };
+
+  };
+};
+
+module OpenDDS {
+  module Security {
+
+    // DDS Security 1.2 adds set_participant_security_config (9.3.2.11.11) to
+    // the Authentication interface.  OpenDDS keeps it in this derived
+    // interface so that Authentication plugins written for DDS Security 1.1
+    // keep compiling.  A plugin that implements it announces the algorithms
+    // it returns; for other plugins OpenDDS announces the DDS Security 1.2
+    // defaults, which describe a DDS Security 1.1 participant.
+    local interface AuthenticationExt : DDS::Security::Authentication {
+      boolean
+      set_participant_security_config(
+        inout DDS::Security::ParticipantSecurityAlgorithmInfo adjusted_algorithm_info,
+        in    DDS::Security::IdentityHandle                   handle,
+        in    DDS::Security::ParticipantSecurityConfig        participant_security_config,
+        inout DDS::Security::SecurityException                ex);
     };
 
   };

@@ -15,6 +15,7 @@
 #include <dds/DCPS/security/TokenReader.h>
 #include <dds/DCPS/security/AuthenticationBuiltInImpl.h>
 #include <dds/DCPS/security/OpenSSL_init.h>
+#include <dds/DCPS/SecurityAlgorithms.h>
 
 #include <dds/DCPS/RTPS/RtpsCoreC.h>
 #include <dds/DCPS/RTPS/RtpsCoreTypeSupportImpl.h>
@@ -1095,6 +1096,88 @@ TEST_F(dds_DCPS_security_AuthenticationBuiltInImpl, GetSharedSecret_InitiatorAnd
   DDS::OctetSeq_var secret2_data = secret2->sharedSecret();
   ASSERT_NE(0u, secret1_data->length());
   ASSERT_EQ(secret1_data.in(), secret2_data.in());
+}
+
+namespace {
+
+// The configuration OpenDDS passes when governance has no algorithm
+// constraints (see participant_security_config_from_attributes).
+ParticipantSecurityConfig unconstrained_config()
+{
+  ParticipantSecurityConfig config;
+  ParticipantSecurityAttributes attributes;
+  attributes.allow_unauthenticated_participants = false;
+  attributes.is_access_protected = false;
+  attributes.is_rtps_protected = false;
+  attributes.is_discovery_protected = false;
+  attributes.is_liveliness_protected = false;
+  attributes.plugin_participant_attributes = 0;
+  OpenDDS::DCPS::participant_security_config_from_attributes(config, attributes);
+  return config;
+}
+
+}
+
+TEST_F(dds_DCPS_security_AuthenticationBuiltInImpl, SetParticipantSecurityConfig_Unconstrained)
+{
+  AuthenticationBuiltInImpl auth;
+  ASSERT_EQ(VALIDATION_OK,
+            auth.validate_local_identity(mp1.id_handle, mp1.guid_adjusted, mp1.domain_id,
+                                         mp1.qos, mp1.guid, mp1.ex));
+
+  ParticipantSecurityAlgorithmInfo adjusted;
+  ASSERT_TRUE(auth.set_participant_security_config(adjusted, mp1.id_handle,
+                                                   unconstrained_config(), mp1.ex));
+
+  // The test Identity Certificate is signed with sha256WithRSAEncryption by a
+  // 2048-bit RSA CA, and its own key is 2048-bit RSA.
+  EXPECT_EQ(CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256 | CBIT_RSASSA_PKCS1_V15_2048_SHA256 |
+            CBIT_ECDSA_P256_SHA256,
+            adjusted.digital_signature.trust_chain.supported_mask);
+  EXPECT_EQ(CBIT_RSASSA_PKCS1_V15_2048_SHA256,
+            adjusted.digital_signature.trust_chain.required_mask);
+  EXPECT_EQ(CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256 | CBIT_ECDSA_P256_SHA256,
+            adjusted.digital_signature.message_auth.supported_mask);
+  EXPECT_EQ(CBIT_RSASSA_PSS_MGF1SHA256_2048_SHA256,
+            adjusted.digital_signature.message_auth.required_mask);
+  EXPECT_EQ(CBIT_DHE_MODP_2048_256 | CBIT_ECDHE_CEUM_P256,
+            adjusted.key_establishment.shared_secret.supported_mask);
+  EXPECT_EQ(CBIT_ECDHE_CEUM_P256, adjusted.key_establishment.shared_secret.required_mask);
+
+  ParticipantSecurityAlgorithmInfo defaults;
+  OpenDDS::DCPS::default_participant_security_algorithm_info(defaults);
+  EXPECT_TRUE(OpenDDS::DCPS::equal(defaults.key_establishment, adjusted.key_establishment));
+  EXPECT_TRUE(OpenDDS::DCPS::equal(defaults.symmetric_cipher, adjusted.symmetric_cipher));
+}
+
+TEST_F(dds_DCPS_security_AuthenticationBuiltInImpl, SetParticipantSecurityConfig_ExcludedAlgorithm)
+{
+  AuthenticationBuiltInImpl auth;
+  ASSERT_EQ(VALIDATION_OK,
+            auth.validate_local_identity(mp1.id_handle, mp1.guid_adjusted, mp1.domain_id,
+                                         mp1.qos, mp1.guid, mp1.ex));
+  ParticipantSecurityAlgorithmInfo adjusted;
+
+  // The initiator needs ECDHE-CEUM+P256.
+  ParticipantSecurityConfig config = unconstrained_config();
+  config.algorithm_info.key_establishment.shared_secret.supported_mask = CBIT_DHE_MODP_2048_256;
+  EXPECT_FALSE(auth.set_participant_security_config(adjusted, mp1.id_handle, config, mp1.ex));
+
+  // The Identity Certificate needs RSASSA-PKCS1-V1_5+2048+SHA256.  The
+  // compatibility mode bit in the input does not change that.
+  config = unconstrained_config();
+  config.algorithm_info.digital_signature.trust_chain.supported_mask = CBIT_ECDSA_P256_SHA256;
+  config.algorithm_info.digital_signature.trust_chain.required_mask =
+    CBIT_ECDSA_P256_SHA256 | CRYPTO_ALGORITHM_COMPATIBILITY_MODE;
+  EXPECT_FALSE(auth.set_participant_security_config(adjusted, mp1.id_handle, config, mp1.ex));
+
+  // No algorithm the plugin supports.
+  config = unconstrained_config();
+  config.algorithm_info.digital_signature.message_auth.supported_mask = CBIT_ECDSA_P384_SHA384;
+  EXPECT_FALSE(auth.set_participant_security_config(adjusted, mp1.id_handle, config, mp1.ex));
+
+  EXPECT_FALSE(auth.set_participant_security_config(adjusted, mp1.id_handle + 1,
+                                                    unconstrained_config(), mp1.ex));
 }
 
 #endif
